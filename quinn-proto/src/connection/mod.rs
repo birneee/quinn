@@ -3607,24 +3607,21 @@ impl Connection {
             self.stats.frame_tx.new_token += 1;
         }
 
-        // STREAM
-        if space_id == SpaceId::Data {
-            sent.stream_frames =
-                self.streams
-                    .write_stream_frames(buf, max_size, self.config.send_fairness);
-            self.stats.frame_tx.stream += sent.stream_frames.len() as u64;
-        }
-
-        // Bundle ACK with other frames when there is room for them.
+        // Bundle ACK with other frames, ahead of STREAM frames, which would leave no room for it.
         // We want to reuse encryption and underlying protocol overhead,
         // but sending multiple ACKs for a single incoming packet is a waste of peer's resources,
         // so we have next_bundled_ack_time to control when to send ACKs.
-        let any_frames_sent = buf.len() > pre_payload_len;
-        if any_frames_sent
+        let stream_data_pending = space_id == SpaceId::Data && self.streams.can_send_stream_data();
+        if (buf.len() > pre_payload_len || stream_data_pending)
             && sent.largest_acked.is_none()
             && self.next_bundled_ack_time.is_some_and(|time| time <= now)
             && space.pending_acks.can_send_with_other_frames()
         {
+            // Leave room for a STREAM frame, so that the ACK doesn't displace the stream data
+            let max_ack_size = match stream_data_pending {
+                true => max_size.saturating_sub(frame::Stream::SIZE_BOUND + 1),
+                false => max_size,
+            };
             Self::try_populate_acks(
                 now,
                 self.receiving_ecn,
@@ -3632,8 +3629,16 @@ impl Connection {
                 space,
                 buf,
                 &mut self.stats,
-                max_size,
+                max_ack_size,
             );
+        }
+
+        // STREAM
+        if space_id == SpaceId::Data {
+            sent.stream_frames =
+                self.streams
+                    .write_stream_frames(buf, max_size, self.config.send_fairness);
+            self.stats.frame_tx.stream += sent.stream_frames.len() as u64;
         }
 
         sent

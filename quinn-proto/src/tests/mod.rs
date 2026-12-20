@@ -5523,6 +5523,39 @@ fn ack_bundled_with_datagrams() {
     );
 }
 
+/// An ACK is bundled ahead of STREAM frames, which would fill the packet and leave no room for it.
+#[test]
+fn ack_bundled_ahead_of_stream_data() {
+    let _guard = subscribe();
+    let mut pair = Pair::default_with_deterministic_pns();
+    let (client_ch, server_ch) = pair.connect_with(client_config_with_deterministic_pns());
+
+    pair.client_datagrams(client_ch)
+        .send(vec![0; 1].into(), false)
+        .unwrap();
+    pair.drive_client();
+    pair.drive_server();
+
+    let acks_before = pair.server_conn_mut(server_ch).stats().frame_tx.acks;
+    let s = pair.server_streams(server_ch).open(Dir::Uni).unwrap();
+    pair.server_send(server_ch, s).write(&[0; 4000]).unwrap();
+    let now = pair.time;
+    let mut buf = Vec::new();
+    let conn = pair.server_conn_mut(server_ch);
+    let transmit = conn.poll_transmit(now, 1, &mut buf).unwrap();
+    assert_eq!(
+        transmit.size,
+        usize::from(conn.current_mtu()),
+        "the stream data should fill the packet"
+    );
+    assert_eq!(conn.stats().frame_tx.stream, 1);
+    assert_eq!(
+        conn.stats().frame_tx.acks,
+        acks_before + 1,
+        "the first packet of the stream data should carry the ACK"
+    );
+}
+
 #[test]
 fn path_changes_unblock_oversized_datagrams() {
     let _guard = subscribe();
